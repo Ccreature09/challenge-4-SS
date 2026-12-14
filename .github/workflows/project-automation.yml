@@ -1,0 +1,58 @@
+name: Sync Issues & PRs to Project Board
+
+on:
+  issues:
+    types: [opened, closed, reopened]
+  pull_request:
+    types: [opened, closed, ready_for_review]
+
+env:
+  PROJECT_URL: https://github.com/users/Ccreature09/projects/2
+  GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+
+jobs:
+  sync-project:
+    runs-on: ubuntu-latest
+    steps:
+      # 1. Automatically add any new Issue or PR to your Project Board
+      - name: Add item to Project
+        uses: actions/add-to-project@v1.0.2
+        id: add-item
+        with:
+          project-url: ${{ env.PROJECT_URL }}
+          github-token: ${{ secrets.PROJECT_TOKEN }}
+
+      # 2. Update the Status column based on what happened
+      - name: Move card to In Progress or Done
+        run: |
+          ITEM_ID="${{ steps.add-item.outputs.itemId }}"
+
+          # Fetch Project ID, Status Field ID, and Option IDs dynamically
+          PROJECT_DATA=$(gh project field-list 1 --owner YOUR_USERNAME --format json)
+          PROJECT_ID=$(gh project view 1 --owner YOUR_USERNAME --format json -q '.id')
+          STATUS_FIELD_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .id')
+
+          IN_PROGRESS_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .options[] | select(.name=="In Progress") | .id')
+          DONE_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .options[] | select(.name=="Done") | .id')
+
+          TARGET_STATUS=""
+
+          # Decide target column
+          if [[ "${{ github.event.action }}" == "closed" ]]; then
+            # For PRs, only mark Done if merged (not closed without merging)
+            if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.merged }}" != "true" ]]; then
+              exit 0
+            fi
+            TARGET_STATUS="$DONE_ID"
+          elif [[ "${{ github.event_name }}" == "pull_request" || "${{ github.event.action }}" == "reopened" ]]; then
+            TARGET_STATUS="$IN_PROGRESS_ID"
+          fi
+
+          # Apply the status change if a target was matched
+          if [[ -n "$TARGET_STATUS" && -n "$ITEM_ID" ]]; then
+            gh project item-edit \
+              --id "$ITEM_ID" \
+              --field-id "$STATUS_FIELD_ID" \
+              --project-id "$PROJECT_ID" \
+              --single-select-option-id "$TARGET_STATUS"
+          fi
