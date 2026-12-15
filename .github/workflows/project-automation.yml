@@ -27,9 +27,9 @@ jobs:
         run: |
           ITEM_ID="${{ steps.add-item.outputs.itemId }}"
 
-          # Fetch Project ID, Status Field ID, and Option IDs dynamically
-          PROJECT_DATA=$(gh project field-list 1 --owner Ccreature09 --format json)
-          PROJECT_ID=$(gh project view 1 --owner Ccreature09 --format json -q '.id')
+          # Use @me and project number 2
+          PROJECT_DATA=$(gh project field-list 2 --owner "@me" --format json)
+          PROJECT_ID=$(gh project view 2 --owner "@me" --format json -q '.id')
           STATUS_FIELD_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .id')
 
           IN_PROGRESS_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .options[] | select(.name=="In Progress") | .id')
