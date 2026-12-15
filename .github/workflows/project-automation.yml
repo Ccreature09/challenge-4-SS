@@ -1,58 +1,130 @@
 name: Sync Issues & PRs to Project Board
 
+# Cards on the board are ISSUES. PRs are not added as their own cards; instead a
+# PR moves the issues it links to (put "Closes #N" in the PR description).
+#
+#   issue opened               -> Backlog
+#   issue reopened             -> In Progress
+#   issue closed               -> Done
+#   PR opened (draft)          -> In Progress   (linked issues)
+#   PR opened / ready          -> Testing / Validation
+#   PR converted back to draft -> In Progress
+#   PR merged                  -> Done
+#   PR closed without merging  -> no change
+
 on:
   issues:
-    types: [opened, closed, reopened]
+    types: [opened, reopened, closed]
   pull_request:
-    types: [opened, closed, ready_for_review]
+    types: [opened, reopened, ready_for_review, converted_to_draft, closed]
+
+permissions: {}
+
+# One run at a time per issue/PR so quick events can't overwrite each other.
+concurrency:
+  group: project-sync-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
 
 env:
-  PROJECT_URL: https://github.com/users/Ccreature09/projects/2
-  GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+  PROJECT_OWNER: Ccreature09
+  PROJECT_NUMBER: "2"
+  # Exact column names, matched case-insensitively.
+  STATUS_BACKLOG: "Backlog"
+  STATUS_IN_PROGRESS: "In Progress"
+  STATUS_REVIEW: "Testing / Validation"
+  STATUS_DONE: "Done"
 
 jobs:
   sync-project:
     runs-on: ubuntu-latest
     steps:
-      # 1. Automatically add any new Issue or PR to your Project Board
-      - name: Add item to Project
-        uses: actions/add-to-project@v1.0.2
-        id: add-item
-        with:
-          project-url: ${{ env.PROJECT_URL }}
-          github-token: ${{ secrets.PROJECT_TOKEN }}
-
-      # 2. Update the Status column based on what happened
-      - name: Move card to In Progress or Done
+      - name: Update project status
+        env:
+          # Classic PAT with `project` + `repo` scopes, stored as repo secret PROJECT_TOKEN.
+          GH_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          REPO: ${{ github.repository }}
+          ISSUE_URL: ${{ github.event.issue.html_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_MERGED: ${{ github.event.pull_request.merged }}
         run: |
-          ITEM_ID="${{ steps.add-item.outputs.itemId }}"
+          set -euo pipefail
 
-          # Use @me and project number 2
-          PROJECT_DATA=$(gh project field-list 2 --owner "@me" --format json)
-          PROJECT_ID=$(gh project view 2 --owner "@me" --format json -q '.id')
-          STATUS_FIELD_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .id')
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::error::Secret PROJECT_TOKEN is missing (needs a classic PAT with 'project' and 'repo' scopes)."
+            exit 1
+          fi
 
-          IN_PROGRESS_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .options[] | select(.name=="In Progress") | .id')
-          DONE_ID=$(echo "$PROJECT_DATA" | jq -r '.fields[] | select(.name=="Status") | .options[] | select(.name=="Done") | .id')
+          # ---- 1. Decide which status to set ---------------------------------
+          TARGET=""
+          case "$EVENT:$ACTION" in
+            issues:opened)                    TARGET="$STATUS_BACKLOG" ;;
+            issues:reopened)                  TARGET="$STATUS_IN_PROGRESS" ;;
+            issues:closed)                    TARGET="$STATUS_DONE" ;;
+            pull_request:opened|pull_request:reopened)
+              if [[ "$PR_DRAFT" == "true" ]]; then
+                TARGET="$STATUS_IN_PROGRESS"
+              else
+                TARGET="$STATUS_REVIEW"
+              fi ;;
+            pull_request:ready_for_review)    TARGET="$STATUS_REVIEW" ;;
+            pull_request:converted_to_draft)  TARGET="$STATUS_IN_PROGRESS" ;;
+            pull_request:closed)
+              if [[ "$PR_MERGED" == "true" ]]; then
+                TARGET="$STATUS_DONE"
+              else
+                echo "PR closed without merging - nothing to do."
+                exit 0
+              fi ;;
+            *) echo "Event $EVENT:$ACTION not handled."; exit 0 ;;
+          esac
 
-          TARGET_STATUS=""
-
-          # Decide target column
-          if [[ "${{ github.event.action }}" == "closed" ]]; then
-            # For PRs, only mark Done if merged (not closed without merging)
-            if [[ "${{ github.event_name }}" == "pull_request" && "${{ github.event.pull_request.merged }}" != "true" ]]; then
+          # ---- 2. Which issues does this event affect? ----------------------
+          if [[ "$EVENT" == "issues" ]]; then
+            URLS="$ISSUE_URL"
+          else
+            URLS=$(gh api graphql \
+              -f owner="${REPO%%/*}" -f name="${REPO##*/}" -F number="$PR_NUMBER" \
+              -f query='
+                query($owner:String!, $name:String!, $number:Int!) {
+                  repository(owner:$owner, name:$name) {
+                    pullRequest(number:$number) {
+                      closingIssuesReferences(first: 20) { nodes { url } }
+                    }
+                  }
+                }' \
+              --jq '.data.repository.pullRequest.closingIssuesReferences.nodes[].url')
+            if [[ -z "$URLS" ]]; then
+              echo "::warning::PR #$PR_NUMBER links no issues. Add 'Closes #N' to its description so the board card moves."
               exit 0
             fi
-            TARGET_STATUS="$DONE_ID"
-          elif [[ "${{ github.event_name }}" == "pull_request" || "${{ github.event.action }}" == "reopened" ]]; then
-            TARGET_STATUS="$IN_PROGRESS_ID"
           fi
 
-          # Apply the status change if a target was matched
-          if [[ -n "$TARGET_STATUS" && -n "$ITEM_ID" ]]; then
+          # ---- 3. Look up project, Status field and the target option -------
+          PROJECT_ID=$(gh project view "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --format json --jq '.id')
+          FIELDS=$(gh project field-list "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --limit 100 --format json)
+
+          STATUS_FIELD_ID=$(jq -r '.fields[] | select(.name=="Status") | .id' <<<"$FIELDS")
+          OPTION_ID=$(jq -r --arg want "$TARGET" '
+            .fields[] | select(.name=="Status") | .options[]
+            | select((.name | ascii_downcase) == ($want | ascii_downcase)) | .id' <<<"$FIELDS")
+
+          if [[ -z "$STATUS_FIELD_ID" || -z "$OPTION_ID" ]]; then
+            echo "::error::No Status option named '$TARGET'. Options on the board: $(jq -r '[.fields[] | select(.name=="Status") | .options[].name] | join(", ")' <<<"$FIELDS")"
+            exit 1
+          fi
+
+          # ---- 4. Add each issue to the board if needed, then set status ----
+          while IFS= read -r url; do
+            [[ -z "$url" ]] && continue
+            # item-add is idempotent: returns the existing card if already on the board.
+            ITEM_ID=$(gh project item-add "$PROJECT_NUMBER" --owner "$PROJECT_OWNER" --url "$url" --format json --jq '.id')
             gh project item-edit \
               --id "$ITEM_ID" \
-              --field-id "$STATUS_FIELD_ID" \
               --project-id "$PROJECT_ID" \
-              --single-select-option-id "$TARGET_STATUS"
-          fi
+              --field-id "$STATUS_FIELD_ID" \
+              --single-select-option-id "$OPTION_ID"
+            echo "Moved $url -> $TARGET"
+          done <<<"$URLS"
