@@ -1,0 +1,30 @@
+:80 {
+	# Redirect /stream/live and /webrtc/live to include trailing slash
+	redir /stream/live /stream/live/ 308
+	redir /webrtc/live /webrtc/live/ 308
+
+	# MediaMTX WebRTC session PATCH/DELETE hits /live/whep/<id>
+	handle /live/whep* {
+		reverse_proxy mediamtx:8889
+	}
+
+	# MediaMTX built-in HLS player requests /live/index.m3u8 directly
+	handle /live/* {
+		reverse_proxy mediamtx:8888
+	}
+
+	# Route /stream/* to MediaMTX LL-HLS (strips "/stream")
+	handle_path /stream/* {
+		reverse_proxy mediamtx:8888
+	}
+
+	# Route /webrtc/* to MediaMTX WebRTC/WHEP (strips "/webrtc")
+	handle_path /webrtc/* {
+		reverse_proxy mediamtx:8889
+	}
+
+	# Everything else goes to Next.js
+	handle {
+		reverse_proxy web:3000
+	}
+}

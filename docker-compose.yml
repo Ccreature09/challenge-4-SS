@@ -1,0 +1,49 @@
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: caddy-poc
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - web
+      - mediamtx
+    networks:
+      - stream_net
+
+  web:
+    build: ./web
+    container_name: web-poc
+    restart: unless-stopped
+    expose:
+      - "3000"
+    networks:
+      - stream_net
+
+  mediamtx:
+    image: bluenviron/mediamtx:latest
+    container_name: mediamtx-poc
+    restart: unless-stopped
+    ports:
+      - "1935:1935"
+      - "8189:8189/udp"
+      - "8189:8189/tcp"
+    expose:
+      - "8888"
+      - "8889"
+    volumes:
+      - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    networks:
+      - stream_net
+
+networks:
+  stream_net:
+    driver: bridge
+
+volumes:
+  caddy_data:
+  caddy_config:

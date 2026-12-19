@@ -1,0 +1,27 @@
+logLevel: info
+logDestinations: [stdout]
+
+# Mock Stream-Key Authentication via Next.js
+authMethod: http
+authHTTPAddress: http://web:3000/api/stream/auth
+
+# RTMP Ingest (OBS Studio)
+rtmp: yes
+rtmpAddress: :1935
+
+# Primary Playback: LL-HLS (~1-3s delay, handles Wi-Fi jitter)
+hls: yes
+hlsAddress: :8888
+hlsVariant: lowLatency
+hlsAllowOrigins: ["*"]
+
+# Optional Comparison / Browser WHIP: WebRTC
+webrtc: yes
+webrtcAddress: :8889
+webrtcLocalUDPAddress: :8189
+webrtcLocalTCPAddress: :8189
+webrtcAdditionalHosts: [localhost, 127.0.0.1]
+webrtcAllowOrigins: ["*"]
+
+paths:
+  all:
