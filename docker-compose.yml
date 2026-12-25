@@ -1,10 +1,12 @@
 services:
   caddy:
     image: caddy:2-alpine
-    container_name: caddy-poc
+    container_name: caddy
     restart: unless-stopped
     ports:
       - "80:80"
+      - "443:443"
+      - "443:443/udp"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -12,32 +14,47 @@ services:
     depends_on:
       - web
       - mediamtx
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - stream_net
 
   web:
-    build: ./web
-    container_name: web-poc
+    image: ghcr.io/ccreature09/challenge-4-ss-web:latest
+    container_name: web
     restart: unless-stopped
+    env_file:
+      - .env
     expose:
       - "3000"
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - stream_net
 
   mediamtx:
     image: bluenviron/mediamtx:latest
-    container_name: mediamtx-poc
+    container_name: mediamtx
     restart: unless-stopped
     ports:
-      - "8889:8889" # <-- Make sure this line is here for local WHIP/WHEP testing
-      - "8888:8888"
-      - "8189:8189/udp" # <-- WebRTC media packets
-      - "1935:1935" # <-- RTMP
+      - "8189:8189/udp"
+      - "8189:8189/tcp"
     expose:
       - "8888"
       - "8889"
     volumes:
       - ./mediamtx/mediamtx.yml:/mediamtx.yml:ro
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - stream_net
 
